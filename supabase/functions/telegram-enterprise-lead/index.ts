@@ -14,6 +14,13 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  // Выключатель Telegram (секрет TELEGRAM_DISABLED=1): ничего не отправляем, клиент считает вызов успешным.
+  if (Deno.env.get("TELEGRAM_DISABLED") === "1") {
+    return new Response(JSON.stringify({ ok: true, skipped: "telegram disabled" }), {
+      headers: { ...cors, "Content-Type": "application/json" },
+    });
+  }
+
   const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
   const chatId = Deno.env.get("TELEGRAM_CHAT_ID");
   if (!token || !chatId) {

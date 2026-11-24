@@ -112,6 +112,7 @@ type DocResult = {
 };
 
 async function sendTelegram(text: string): Promise<void> {
+  if (Deno.env.get("TELEGRAM_DISABLED") === "1") return; // выключатель Telegram (секрет TELEGRAM_DISABLED=1)
   const token = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
   const chatId = Deno.env.get("TELEGRAM_CHAT_ID") ?? "";
   if (!token || !chatId) return;

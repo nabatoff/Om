@@ -148,6 +148,14 @@ export async function handleCronReport(req: Request): Promise<Response> {
       });
     }
 
+    // Выключатель Telegram (секрет TELEGRAM_DISABLED=1).
+    if (Deno.env.get("TELEGRAM_DISABLED") === "1") {
+      return new Response(JSON.stringify({ ok: false, error: "Отправка в Telegram отключена" }), {
+        status: 503,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     const url = new URL(req.url);
     const previewPng = url.searchParams.get("preview") === "png";
 
