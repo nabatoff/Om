@@ -142,16 +142,16 @@ function addTo(map: Map<string, { count: number; sum: number }>, rows: BinPurcha
 /** Параллельные «планы» по БИН: второй вызов (другой год) ждёт первый и не опрашивает реестр заново. */
 const planInflight = new Map<string, Promise<PlanResponse | BinEnsTruCheckResponse>>();
 
-/** Реестры госсайтов иногда не отвечают с первого раза — два автоповтора с паузой, прежде чем показать ошибку. */
+/** Реестры госсайтов иногда не отвечают с первого раза — один автоповтор с паузой, прежде чем показать ошибку. */
 async function invokeWithRetry<T>(call: () => Promise<T>): Promise<T> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await call();
     } catch (e) {
       lastError = e;
       const retryable = e instanceof CpuLimitError || /недоступен/i.test(e instanceof Error ? e.message : '');
-      if (!retryable || attempt === 2) break;
+      if (!retryable || attempt === 1) break;
       await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
     }
   }

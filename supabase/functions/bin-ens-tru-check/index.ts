@@ -37,7 +37,17 @@ const FETCH_TIMEOUT_MS = 12000;
 /** Сколько кодов ЕНС ТРУ обрабатываем одновременно. */
 const CODE_CONCURRENCY = 10;
 /** Реестры e-ondiris: больше попыток и таймаут (с серверов Supabase они иногда отвечают медленно). */
-const ONDIRIS_FETCH = { attempts: 3, timeoutMs: 20000 };
+const ONDIRIS_FETCH = { attempts: 2, timeoutMs: 15000 };
+/** Общий предел на опрос реестров: если e-ondiris «висит», отвечаем ошибкой с причиной, а не заставляем ждать минутами. */
+const REGISTRY_DEADLINE_MS = 40000;
+
+function withDeadline<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: нет ответа за ${Math.round(ms / 1000)} с`)), ms);
+  });
+  return Promise.race([p, limit]).finally(() => clearTimeout(timer));
+}
 const CODE_RE = /\d{6}\.\d{3}\.\d{6}/g;
 
 /** Параллельно, но не больше `limit` запросов одновременно — быстро, и без перегруза чужого сайта. */
@@ -57,11 +67,11 @@ async function mapPool<T, R>(items: T[], limit: number, fn: (item: T) => Promise
 
 type CodeEntry = { code: string; names: Set<string> };
 
-async function fetchJsonOnce<T>(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<T> {
+async function fetchJsonOnce<T>(url: string, timeoutMs = FETCH_TIMEOUT_MS, extraHeaders: Record<string, string> = {}): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } });
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json", ...extraHeaders } });
     if (!res.ok) throw new Error(`HTTP ${res.status} at ${url}`);
     return (await res.json()) as T;
   } finally {
@@ -70,12 +80,12 @@ async function fetchJsonOnce<T>(url: string, timeoutMs = FETCH_TIMEOUT_MS): Prom
 }
 
 /** Госсайты периодически отдают 503/таймауты — пробуем ещё раз, прежде чем сдаться. */
-async function fetchJson<T>(url: string, opts: { attempts?: number; timeoutMs?: number } = {}): Promise<T> {
+async function fetchJson<T>(url: string, opts: { attempts?: number; timeoutMs?: number; headers?: Record<string, string> } = {}): Promise<T> {
   let lastError: unknown;
   const attempts = opts.attempts ?? 2;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
-      return await fetchJsonOnce<T>(url, opts.timeoutMs);
+      return await fetchJsonOnce<T>(url, opts.timeoutMs, opts.headers);
     } catch (e) {
       lastError = e;
       await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
@@ -106,17 +116,41 @@ function addCode(map: Map<string, CodeEntry>, code: string, name: string) {
   }
 }
 
+/**
+ * Запрос к реестру e-ondiris. Если заданы секреты KTP_PROXY_URL и KTP_PROXY_SECRET — сначала через прокси на Vercel
+ * (api/ktp-registry.js: другой регион, туда e-ondiris отвечает), при ошибке прокси — напрямую.
+ */
+async function fetchOndiris<T>(kind: "front" | "full", bin: string, page: number, limit: number): Promise<T> {
+  const b = encodeURIComponent(bin);
+  const direct = kind === "front"
+    ? `${ONDIRIS_BASE}/awp-api/registry-front?page=${page}&limit=${limit}&bin_iin=${b}`
+    : `${ONDIRIS_BASE}/awp-api/ktp-registry-manufacturers?page=${page}&limit=${limit}&search=${b}&registryType=full_kz`;
+  const proxy = (Deno.env.get("KTP_PROXY_URL") ?? "").replace(/\/+$/, "");
+  const key = Deno.env.get("KTP_PROXY_SECRET") ?? "";
+  if (proxy && key) {
+    try {
+      return await fetchJson<T>(`${proxy}/api/ktp-registry?kind=${kind}&bin=${b}&page=${page}&limit=${limit}`, {
+        attempts: 2,
+        timeoutMs: 10000,
+        headers: { "x-proxy-key": key },
+      });
+    } catch (e) {
+      console.error("ktp proxy failed, falling back to direct", e);
+    }
+  }
+  return fetchJson<T>(direct, ONDIRIS_FETCH);
+}
+
 /** Реестр 1: "Казахстанские товаропроизводители" — плоские строки, один товар на строку. */
 async function collectFromRegistryFront(bin: string, codes: Map<string, CodeEntry>, nameBox: { name: string }): Promise<void> {
   const limit = 100;
   let page = 1;
   for (let guard = 0; guard < 20; guard++) {
-    const url = `${ONDIRIS_BASE}/awp-api/registry-front?page=${page}&limit=${limit}&bin_iin=${encodeURIComponent(bin)}`;
-    const data = await fetchJson<{
+    const data = await fetchOndiris<{
       success: boolean;
       data: Array<{ bin_iin: string; company_name?: string; product_name?: string; enstru_code?: string }>;
       meta: { hasNextPage: boolean };
-    }>(url, ONDIRIS_FETCH);
+    }>("front", bin, page, limit);
     for (const row of data.data ?? []) {
       if (row.bin_iin !== bin) continue;
       if (!nameBox.name && row.company_name?.trim()) nameBox.name = row.company_name.trim();
@@ -134,8 +168,7 @@ async function collectFromFullKzRegistry(bin: string, codes: Map<string, CodeEnt
   const limit = 50;
   let page = 1;
   for (let guard = 0; guard < 20; guard++) {
-    const url = `${ONDIRIS_BASE}/awp-api/ktp-registry-manufacturers?page=${page}&limit=${limit}&search=${encodeURIComponent(bin)}&registryType=full_kz`;
-    const data = await fetchJson<{
+    const data = await fetchOndiris<{
       success: boolean;
       data: Array<{
         bin: string;
@@ -143,7 +176,7 @@ async function collectFromFullKzRegistry(bin: string, codes: Map<string, CodeEnt
         products?: Array<{ name?: string; ens_tru?: string[] }>;
       }>;
       meta: { hasNextPage: boolean };
-    }>(url, ONDIRIS_FETCH);
+    }>("full", bin, page, limit);
     for (const company of data.data ?? []) {
       if (company.bin !== bin) continue;
       if (!nameBox.name && company.companyName?.trim()) nameBox.name = company.companyName.trim();
@@ -638,12 +671,12 @@ Deno.serve(async (req: Request) => {
     const nameBox = { name: "" };
     const skipRegistry = body.skipRegistry === true && Array.isArray(body.codes) && body.codes.length > 0;
     const [, , supplierInfo] = await Promise.all([
-      skipRegistry ? Promise.resolve() : collectFromRegistryFront(bin, codeMap, nameBox).catch((e) => {
+      skipRegistry ? Promise.resolve() : withDeadline(collectFromRegistryFront(bin, codeMap, nameBox), REGISTRY_DEADLINE_MS, "registry-front").catch((e) => {
         ktpFailures += 1;
         ktpErrors.push(`registry-front: ${e instanceof Error ? e.message : String(e)}`);
         console.error("registry-front failed", e);
       }),
-      skipRegistry ? Promise.resolve() : collectFromFullKzRegistry(bin, codeMap, nameBox).catch((e) => {
+      skipRegistry ? Promise.resolve() : withDeadline(collectFromFullKzRegistry(bin, codeMap, nameBox), REGISTRY_DEADLINE_MS, "full_kz").catch((e) => {
         ktpFailures += 1;
         ktpErrors.push(`full_kz: ${e instanceof Error ? e.message : String(e)}`);
         console.error("full_kz registry failed", e);
