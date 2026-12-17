@@ -139,6 +139,25 @@ function addTo(map: Map<string, { count: number; sum: number }>, rows: BinPurcha
   }
 }
 
+/** Параллельные «планы» по БИН: второй вызов (другой год) ждёт первый и не опрашивает реестр заново. */
+const planInflight = new Map<string, Promise<PlanResponse | BinEnsTruCheckResponse>>();
+
+/** Реестры госсайтов иногда не отвечают с первого раза — два автоповтора с паузой, прежде чем показать ошибку. */
+async function invokeWithRetry<T>(call: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await call();
+    } catch (e) {
+      lastError = e;
+      const retryable = e instanceof CpuLimitError || /недоступен/i.test(e instanceof Error ? e.message : '');
+      if (!retryable || attempt === 2) break;
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+
 /**
  * «Проверка по БИН»: коды ЕНС ТРУ поставщика (из реестров e-ondiris.gov.kz) +
  * количество/сумма договоров по каждому коду за год на zakup.gov.kz (см. docs/BUSINESS_LOGIC.md).
@@ -153,11 +172,41 @@ export async function checkBinEnsTruContractsApi(
   codes?: string[],
 ): Promise<BinEnsTruCheckResponse> {
   const base = { bin: bin.trim(), ...(year ? { year } : {}) };
-  const plan = await invokeBinFn<PlanResponse | BinEnsTruCheckResponse>({
-    ...base,
-    mode: 'plan',
-    ...(codes && codes.length > 0 ? { codes } : {}),
-  });
+  const givenCodes = codes && codes.length > 0 ? codes : null;
+
+  // Реестр КТП не зависит от года: если для этого БИН он уже опрашивается (параллельный вызов за другой год),
+  // ждём его и берём готовые коды — так на e-ondiris уходит один набор запросов, а не два.
+  const pending = givenCodes ? null : planInflight.get(base.bin);
+  let shared: PlanResponse | null = null;
+  if (pending) {
+    const p = await pending.catch(() => null);
+    if (p && 'plan' in p && p.plan && p.codesSource === 'ktp') shared = p;
+  }
+
+  const planCall = invokeWithRetry<PlanResponse | BinEnsTruCheckResponse>(() =>
+    invokeBinFn({
+      ...base,
+      mode: 'plan',
+      ...(shared
+        ? { codes: shared.codeList.map((c) => c.code), skipRegistry: true, codesSource: 'ktp' }
+        : givenCodes
+          ? { codes: givenCodes }
+          : {}),
+    }),
+  );
+  if (!pending && !givenCodes) {
+    planInflight.set(base.bin, planCall);
+    const clear = () => {
+      if (planInflight.get(base.bin) === planCall) planInflight.delete(base.bin);
+    };
+    planCall.then(clear, clear);
+  }
+  const plan = await planCall;
+  if (shared && 'plan' in plan && plan.plan) {
+    // Названия товаров знает только запрос, который опрашивал реестр.
+    plan.codeList = shared.codeList;
+    plan.companyName = plan.companyName || shared.companyName;
+  }
   // Кодов нет («Нет данных для анализа рынка») или старая версия функции вернула готовый ответ.
   if (!('plan' in plan) || !plan.plan) return plan as BinEnsTruCheckResponse;
 
