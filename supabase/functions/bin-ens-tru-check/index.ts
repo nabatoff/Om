@@ -84,6 +84,14 @@ async function fetchJson<T>(url: string, opts: { attempts?: number; timeoutMs?: 
   throw lastError;
 }
 
+/**
+ * Товарные коды ЕНС ТРУ: разделы 01–32 (сельхоз, добыча, производство). С 33 (ремонт, монтаж) и дальше — работы и услуги.
+ * Для поставщиков вне КТП коды берутся из их договоров — оставляем только товары, иначе в рынок попадают IT/ремонт/охрана и т. п.
+ */
+function isGoodsCode(code: string): boolean {
+  return Number(code.slice(0, 2)) <= 32;
+}
+
 function extractCodes(raw: unknown): string[] {
   if (typeof raw !== "string" || !raw) return [];
   return raw.match(CODE_RE) ?? [];
@@ -213,7 +221,7 @@ async function fetchSupplierStats(bin: string, yearId: number): Promise<Supplier
   for (const page of pages) {
     for (const row of page.results ?? []) {
       for (const c of row.enstru_code ?? []) {
-        if (typeof c === "string" && /^\d{6}\.\d{3}\.\d{6}$/.test(c)) contractCodes.add(c);
+        if (typeof c === "string" && /^\d{6}\.\d{3}\.\d{6}$/.test(c) && isGoodsCode(c)) contractCodes.add(c);
       }
       const v = Number(row.contract_price_with_vat) || 0;
       sum += v;
@@ -241,7 +249,7 @@ async function fetchSupplierContractCodes(orgId: number, yearId: number): Promis
   for (const page of pages) {
     for (const row of page.results ?? []) {
       for (const c of row.enstru_code ?? []) {
-        if (typeof c === "string" && /^\d{6}\.\d{3}\.\d{6}$/.test(c)) out.add(c);
+        if (typeof c === "string" && /^\d{6}\.\d{3}\.\d{6}$/.test(c) && isGoodsCode(c)) out.add(c);
       }
     }
   }
