@@ -3,7 +3,7 @@
 // Доступ: заголовок `x-proxy-key` должен совпадать с переменной окружения KTP_PROXY_SECRET (без неё отвечаем 503).
 // Разрешены только два GET-запроса к публичным реестрам с проверенным БИН/ИИН.
 
-export const config = { runtime: 'edge', regions: ['dxb1'] };
+export const config = { runtime: 'edge', regions: ['bom1'] };
 
 const BASE = 'https://e-ondiris.gov.kz/awp-api';
 const json = (body, status = 200) =>
