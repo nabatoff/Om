@@ -92,6 +92,7 @@ import { ClientDirectoryPanel } from './components/ClientDirectoryPanel';
 import { EnsTruCheckPanel } from './components/EnsTruCheckPanel';
 import { NationalExemptionCheckPanel } from './components/NationalExemptionCheckPanel';
 import { BinEnsTruCheckPanel } from './components/BinEnsTruCheckPanel';
+import { KnowledgeBasePanel } from './components/KnowledgeBasePanel';
 import { SupplierRegistryPanel } from './components/SupplierRegistryPanel';
 import { AdminOrderEditModal } from './components/AdminOrderEditModal';
 import { AdminOrderCreateModal } from './components/AdminOrderCreateModal';
@@ -208,6 +209,7 @@ type CurrentView =
   | 'ensTru'
   | 'nationalExemption'
   | 'binCheck'
+  | 'knowledge'
   | 'diggerLeads';
 type ClientsOrdersSubView = 'clients' | 'orders';
 
@@ -222,6 +224,7 @@ function getSavedCurrentView(): CurrentView {
     raw === 'ensTru' ||
     raw === 'nationalExemption' ||
     raw === 'binCheck' ||
+    raw === 'knowledge' ||
     raw === 'diggerLeads'
   ) {
     return raw;
@@ -493,6 +496,9 @@ const App = () => {
       setCurrentView(canAdminWrite ? 'admin' : 'clientsOrders');
     }
     if (isAdmin && currentView === 'binCheck') {
+      setCurrentView(canAdminWrite ? 'admin' : 'clientsOrders');
+    }
+    if (isAdmin && currentView === 'knowledge') {
       setCurrentView(canAdminWrite ? 'admin' : 'clientsOrders');
     }
     if (!isAdmin && currentView === 'clientsOrders') {
@@ -1551,6 +1557,14 @@ const App = () => {
                     <Factory size={16} />
                     Проверка по БИН
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentView('knowledge')}
+                    className={navPill(currentView === 'knowledge')}
+                  >
+                    <BookOpen size={16} />
+                    База знаний
+                  </button>
                   {isLeadDigger ? (
                     <button
                       type="button"
@@ -1828,6 +1842,8 @@ const App = () => {
         {!isAdmin && currentView === 'nationalExemption' && <NationalExemptionCheckPanel />}
 
         {!isAdmin && currentView === 'binCheck' && <BinEnsTruCheckPanel />}
+
+        {!isAdmin && currentView === 'knowledge' && <KnowledgeBasePanel />}
 
         {isLeadDigger && currentView === 'diggerLeads' && (
           <LeadDiggerLeadsPanel mode="history" creatorId={sessionUserId ?? undefined} />
